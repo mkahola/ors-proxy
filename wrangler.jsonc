@@ -1,0 +1,14 @@
+{
+  // Deploys ors-proxy.js as a Worker (not a static-assets site).
+  // "name" must match the existing Worker in the Cloudflare dashboard
+  // (ors-proxy -> ors-proxy.mika-kahola.workers.dev).
+  "name": "ors-proxy",
+  "main": "ors-proxy.js",
+  "compatibility_date": "2025-11-01",
+  // Keep variables that were set in the dashboard but are not listed here.
+  "keep_vars": true,
+  "vars": {
+    "ALLOWED_ORIGINS": "https://route.planroute.fi,http://localhost:8080",
+    "NLS_LAYER": "maastokartta"
+  }
+}
