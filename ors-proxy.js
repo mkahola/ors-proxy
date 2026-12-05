@@ -62,11 +62,21 @@ function json(status, body, origin) {
   });
 }
 
+function tileError(status, message, origin) {
+  const res = json(status, { error: { message } }, origin);
+  res.headers.set("Cache-Control", "no-store");
+  return res;
+}
+
 async function nlsTile(match, env, origin) {
   const [z, x, y] = match.slice(1).map(Number);
   const layer = env.NLS_LAYER || "maastokartta";
   if (!LAYER_NAME.test(layer))
-    return json(500, { error: { message: "Bad NLS_LAYER." } }, origin);
+    return tileError(
+      500,
+      `NLS_LAYER "${layer}" is not valid: use only lowercase letters and _, with no quotes or spaces.`,
+      origin,
+    );
   if (!env.NLS_API_KEY)
     return json(
       503,
@@ -80,18 +90,39 @@ async function nlsTile(match, env, origin) {
     `${NLS_WMTS}/${layer}/default/WGS84_Pseudo-Mercator/${z}/${y}/${x}.png`,
   );
   target.searchParams.set("api-key", env.NLS_API_KEY);
-  const upstream = await fetch(target, {
-    headers: { Accept: "image/png" },
-    // Cloudflare edge cache: fewer requests to the (rate-limited) open service.
-    cf: { cacheEverything: true, cacheTtl: 86400 },
-  });
+  let upstream;
+  try {
+    upstream = await fetch(target, {
+      headers: { Accept: "image/png" },
+      // Cloudflare edge cache: fewer requests to the (rate-limited) open service.
+      cf: { cacheEverything: true, cacheTtl: 86400 },
+    });
+  } catch (err) {
+    return tileError(
+      502,
+      `Could not reach the NLS tile service: ${err.message}`,
+      origin,
+    );
+  }
+  if (!upstream.ok) {
+    // Say what NLS answered, so a wrong key or layer is visible in the browser's
+    // Network tab. The key is never part of the message.
+    const text = (await upstream.text().catch(() => "")).slice(0, 200);
+    return tileError(
+      upstream.status === 404 ? 404 : 502,
+      `NLS answered ${upstream.status} for layer "${layer}": ${text.replace(/api-key=[^&\s"]+/gi, "api-key=***")}`,
+      origin,
+    );
+  }
   // Only whitelisted headers go back: never the upstream's, and never the key.
-  const headers = {
-    "Content-Type": upstream.headers.get("Content-Type") || "image/png",
-    "Cache-Control": upstream.ok ? "public, max-age=86400" : "no-store",
-    ...corsHeaders(origin),
-  };
-  return new Response(upstream.body, { status: upstream.status, headers });
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      "Content-Type": upstream.headers.get("Content-Type") || "image/png",
+      "Cache-Control": "public, max-age=86400",
+      ...corsHeaders(origin),
+    },
+  });
 }
 
 export default {
