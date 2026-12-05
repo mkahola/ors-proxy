@@ -9,6 +9,5 @@
   "keep_vars": true,
   "vars": {
     "ALLOWED_ORIGINS": "https://route.planroute.fi,http://localhost:8080",
-    "NLS_LAYER": "maastokartta"
   }
 }
