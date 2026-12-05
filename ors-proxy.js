@@ -28,7 +28,11 @@
 // clients, so this stops casual reuse of your key from other websites, not a
 // determined abuser. Pair it with the rate limit and ORS quota alerts.
 
-const ORS = "https://api.openrouteservice.org";
+// api.openrouteservice.org was shut down in Nov 2026 (it answers 410 Gone).
+// HeiGIT moved the services: directions to .../openrouteservice, geocoding
+// (Pelias) to .../pelias/v1. Our /geocode/* paths map onto /pelias/v1/*.
+const ORS = "https://api.heigit.org/openrouteservice";
+const PELIAS = "https://api.heigit.org/pelias/v1";
 const NLS_WMTS =
   "https://avoin-karttakuva.maanmittauslaitos.fi/avoin/wmts/1.0.0";
 const NLS_MAX_ZOOM = 16; // open WMTS, WGS84 Pseudo-Mercator
@@ -194,7 +198,9 @@ export default {
       (url.pathname === "/geocode/autocomplete" ||
         url.pathname === "/geocode/search")
     ) {
-      const target = new URL(`${ORS}${url.pathname}`);
+      const target = new URL(
+        `${PELIAS}${url.pathname.replace(/^\/geocode/, "")}`,
+      );
       for (const name of GEOCODE_PARAMS)
         if (url.searchParams.has(name))
           target.searchParams.set(name, url.searchParams.get(name));
