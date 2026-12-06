@@ -174,9 +174,13 @@ async function maxSpeed(request, origin) {
   const line = points.map(([la, lo]) => `${la.toFixed(5)},${lo.toFixed(5)}`);
   // maxspeed, and zone:maxspeed (e.g. "FI:30"), on anything with a highway tag
   const query = `[out:json][timeout:25];way(around:25,${line.join(",")})["highway"][~"^(zone:)?maxspeed$"~"."];out tags geom ${MAX_SPEED_WAYS};`;
-  let upstream,
+  // Try each server until one sends usable JSON. A server can answer 200 with
+  // an HTML/XML error page or a JSON "remark" (e.g. query timed out); both
+  // count as a failure and the next server is tried.
+  let data,
     failure = "";
   for (const endpoint of OVERPASS) {
+    const host = new URL(endpoint).host;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -186,31 +190,39 @@ async function maxSpeed(request, origin) {
         },
         body: `data=${encodeURIComponent(query)}`,
       });
-      if (res.ok) {
-        upstream = res;
-        break;
+      const text = await res.text();
+      const snippet = text
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 120);
+      if (!res.ok) {
+        failure = `${host} answered ${res.status}: ${snippet}`;
+        continue;
       }
-      failure = `${new URL(endpoint).host} answered ${res.status}: ${(await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 120)}`;
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        failure = `${host} sent invalid data: ${snippet}`;
+        continue;
+      }
+      if (parsed.remark && !(parsed.elements || []).length) {
+        failure = `${host}: ${String(parsed.remark).slice(0, 120)}`;
+        continue;
+      }
+      data = parsed;
+      break;
     } catch (err) {
-      failure = `${new URL(endpoint).host} unreachable: ${err.message}`;
+      failure = `${host} unreachable: ${err.message}`;
     }
   }
-  if (!upstream)
+  if (!data)
     return json(
       502,
       { error: { message: `Overpass failed. ${failure}` } },
       origin,
     );
-  let data;
-  try {
-    data = await upstream.json();
-  } catch {
-    return json(
-      502,
-      { error: { message: "Overpass sent invalid data." } },
-      origin,
-    );
-  }
   const ways = (data.elements || [])
     .filter(
       (e) =>
