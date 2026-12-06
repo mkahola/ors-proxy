@@ -39,7 +39,13 @@ const NLS_WMTS =
 const NLS_MAX_ZOOM = 16; // open WMTS, WGS84 Pseudo-Mercator
 const TILE_PATH = /^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/;
 const LAYER_NAME = /^[a-z_]{3,40}$/;
-const OVERPASS = "https://overpass-api.de/api/interpreter";
+// Public Overpass servers, tried in order: one of them is often busy or
+// refuses requests coming from shared cloud addresses.
+const OVERPASS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
 const MAX_SPEED_POINTS = 60;
 const MAX_SPEED_WAYS = 3000;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -166,28 +172,33 @@ async function maxSpeed(request, origin) {
       origin,
     );
   const line = points.map(([la, lo]) => `${la.toFixed(5)},${lo.toFixed(5)}`);
-  const query = `[out:json][timeout:25];way(around:25,${line.join(",")})["highway"]["maxspeed"];out tags geom ${MAX_SPEED_WAYS};`;
-  let upstream;
-  try {
-    upstream = await fetch(OVERPASS, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": "rideflow-proxy (https://route.planroute.fi)",
-      },
-      body: `data=${encodeURIComponent(query)}`,
-    });
-  } catch (err) {
-    return json(
-      502,
-      { error: { message: `Overpass unreachable: ${err.message}` } },
-      origin,
-    );
+  // maxspeed, and zone:maxspeed (e.g. "FI:30"), on anything with a highway tag
+  const query = `[out:json][timeout:25];way(around:25,${line.join(",")})["highway"][~"^(zone:)?maxspeed$"~"."];out tags geom ${MAX_SPEED_WAYS};`;
+  let upstream,
+    failure = "";
+  for (const endpoint of OVERPASS) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "rideflow-proxy (https://route.planroute.fi)",
+        },
+        body: `data=${encodeURIComponent(query)}`,
+      });
+      if (res.ok) {
+        upstream = res;
+        break;
+      }
+      failure = `${new URL(endpoint).host} answered ${res.status}: ${(await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 120)}`;
+    } catch (err) {
+      failure = `${new URL(endpoint).host} unreachable: ${err.message}`;
+    }
   }
-  if (!upstream.ok)
+  if (!upstream)
     return json(
       502,
-      { error: { message: `Overpass answered ${upstream.status}.` } },
+      { error: { message: `Overpass failed. ${failure}` } },
       origin,
     );
   let data;
@@ -202,10 +213,13 @@ async function maxSpeed(request, origin) {
   }
   const ways = (data.elements || [])
     .filter(
-      (e) => e.type === "way" && e.tags?.maxspeed && Array.isArray(e.geometry),
+      (e) =>
+        e.type === "way" &&
+        (e.tags?.maxspeed || e.tags?.["zone:maxspeed"]) &&
+        Array.isArray(e.geometry),
     )
     .map((e) => ({
-      s: String(e.tags.maxspeed).slice(0, 20),
+      s: String(e.tags.maxspeed ?? e.tags["zone:maxspeed"]).slice(0, 20),
       g: e.geometry.map((n) => [+n.lat.toFixed(5), +n.lon.toFixed(5)]),
     }));
   return json(200, { ways }, origin);
