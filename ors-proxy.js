@@ -4,6 +4,7 @@
 //   POST /v2/directions/driving-car/geojson
 //   GET  /geocode/autocomplete
 //   GET  /geocode/search
+//   POST /maxspeed                (speed limits near a route, from OpenStreetMap)
 //   GET  /tiles/{z}/{x}/{y}.png   (National Land Survey of Finland map tiles)
 //
 // What it adds over a plain pass-through:
@@ -38,6 +39,9 @@ const NLS_WMTS =
 const NLS_MAX_ZOOM = 16; // open WMTS, WGS84 Pseudo-Mercator
 const TILE_PATH = /^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/;
 const LAYER_NAME = /^[a-z_]{3,40}$/;
+const OVERPASS = "https://overpass-api.de/api/interpreter";
+const MAX_SPEED_POINTS = 60;
+const MAX_SPEED_WAYS = 3000;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_WAYPOINTS = 50;
 const GEOCODE_PARAMS = [
@@ -129,6 +133,84 @@ async function nlsTile(match, env, origin) {
   });
 }
 
+// Roads with a maxspeed tag within 25 m of a polyline of points, from the
+// public Overpass API. Returns { ways: [{ s: "50", g: [[lat, lon], ...] }] }.
+async function maxSpeed(request, origin) {
+  const raw = await request.text();
+  if (raw.length > MAX_BODY_BYTES)
+    return json(413, { error: { message: "Request too large." } }, origin);
+  let points;
+  try {
+    points = JSON.parse(raw).points;
+  } catch {
+    return json(400, { error: { message: "Invalid JSON." } }, origin);
+  }
+  const ok =
+    Array.isArray(points) &&
+    points.length >= 2 &&
+    points.length <= MAX_SPEED_POINTS &&
+    points.every(
+      (p) =>
+        Array.isArray(p) &&
+        p.length === 2 &&
+        Math.abs(p[0]) <= 90 &&
+        Math.abs(p[1]) <= 180 &&
+        p.every(Number.isFinite),
+    );
+  if (!ok)
+    return json(
+      400,
+      {
+        error: { message: `Need 2 to ${MAX_SPEED_POINTS} [lat, lon] points.` },
+      },
+      origin,
+    );
+  const line = points.map(([la, lo]) => `${la.toFixed(5)},${lo.toFixed(5)}`);
+  const query = `[out:json][timeout:25];way(around:25,${line.join(",")})["highway"]["maxspeed"];out tags geom ${MAX_SPEED_WAYS};`;
+  let upstream;
+  try {
+    upstream = await fetch(OVERPASS, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "rideflow-proxy (https://route.planroute.fi)",
+      },
+      body: `data=${encodeURIComponent(query)}`,
+    });
+  } catch (err) {
+    return json(
+      502,
+      { error: { message: `Overpass unreachable: ${err.message}` } },
+      origin,
+    );
+  }
+  if (!upstream.ok)
+    return json(
+      502,
+      { error: { message: `Overpass answered ${upstream.status}.` } },
+      origin,
+    );
+  let data;
+  try {
+    data = await upstream.json();
+  } catch {
+    return json(
+      502,
+      { error: { message: "Overpass sent invalid data." } },
+      origin,
+    );
+  }
+  const ways = (data.elements || [])
+    .filter(
+      (e) => e.type === "way" && e.tags?.maxspeed && Array.isArray(e.geometry),
+    )
+    .map((e) => ({
+      s: String(e.tags.maxspeed).slice(0, 20),
+      g: e.geometry.map((n) => [+n.lat.toFixed(5), +n.lon.toFixed(5)]),
+    }));
+  return json(200, { ways }, origin);
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -153,6 +235,9 @@ export default {
       if (!success)
         return json(429, { error: { message: "Too many requests." } }, origin);
     }
+
+    if (request.method === "POST" && url.pathname === "/maxspeed")
+      return maxSpeed(request, origin);
 
     if (
       request.method === "POST" &&
